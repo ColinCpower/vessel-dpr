@@ -1,7 +1,7 @@
 // Keeps the Vessel DPR tablet app working offline: the app's files are cached when it is first opened, and served from
 // the cache when there is no signal. Online, a newer copy is fetched in the background for next time.
 // Change VERSION when the app's files change, so tablets pick up the new ones.
-const VERSION = 'vdpr-4';
+const VERSION = 'vdpr-5';
 const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {

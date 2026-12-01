@@ -183,7 +183,8 @@ dialog::backdrop { background: rgba(10,14,20,.45); }
 
   let setup = null, settings = {};
   const vessels = reps => [...new Set([...(setup && setup.vessels || []), ...(settings.vessels || []), ...reps.map(r => S(r.values.Vessel))].filter(Boolean))].sort((a, b) => a.localeCompare(b));
-  const projects = reps => [...new Set([...(setup && setup.projects || []), ...reps.map(r => S(r.values.project))].filter(Boolean))].sort();
+  // with Admin projects in the set-up file, only those; else those plus ones typed on earlier reports
+  const projects = reps => setup && setup.projectsFromAdmin ? [...(setup.projects || [])] : [...new Set([...(setup && setup.projects || []), ...reps.map(r => S(r.values.project))].filter(Boolean))].sort();
   const activities = () => (setup && Array.isArray(setup.activities) && setup.activities.length ? setup.activities.map(a => [S(a.code), S(a.label) || S(a.code), S(a.kind)]) : ACTS);
   const actKind = c => { const a = activities().find(x => x[0] === c); return a ? a[2] || '' : ''; };
   const locations = () => [...new Set(['PORT', 'OWF', ...(setup && setup.locations || [])].filter(Boolean))];
@@ -311,7 +312,7 @@ dialog::backdrop { background: rgba(10,14,20,.45); }
       const p = mine && (!last || S(mine.values.StartDate) >= S(last.date)) ? { ...mine.values, date: mine.values.StartDate } : last ? { ...last } : null;
       if (!p) { prevSay.textContent = `No earlier report for ${v}.`; return; }
       const set = (k, val) => { if (S(V[k]) || val == null || S(val) === '') return; V[k] = String(val); const e = document.querySelector(`[name="${k}"]`); if (e) e.value = V[k]; };
-      CARRY.forEach(k => set(k, p[k]));
+      CARRY.forEach(k => set(k, (k === 'project' && setup && setup.projectsFromAdmin && !(setup.projects || []).includes(S(p[k]))) ? '' : p[k]));
       set('FuelStart', p.FuelEnd); set('WaterStart', p.WaterEnd);
       HOURS.forEach(([f]) => hint(f, p[f] != null && S(p[f]) !== '' ? `Last: ${fmt(n(p[f]))}` : ''));
       prevSay.textContent = `Started from ${v}’s report of ${uk(S(p.date))}: project, crew, and fuel and water on board at start. Check them.`;
@@ -387,7 +388,9 @@ dialog::backdrop { background: rgba(10,14,20,.45); }
       ro ? h('p.note', 'This report has been sent to OIMS, so it can’t be changed here. Make any corrections in OIMS.') : null,
       err,
       sec('Report', grid(vesselField,
-          h('label.f', h('span', 'Project'), inp('project', { list: 'projects', autocomplete: 'off' }), h('datalist', { id: 'projects' }, ps.map(p => h('option', { value: p })))),
+          // Project: required; from the set-up file's Admin projects when there is one, else typed
+          setup && setup.projectsFromAdmin ? sel('project', 'Project', [['', 'Choose…'], ...(S(V.project) && !ps.includes(S(V.project)) ? [S(V.project)] : []), ...ps], true)
+            : h('label.f', h('span', 'Project', h('span.req', ' *')), inp('project', { list: 'projects', autocomplete: 'off' }), h('datalist', { id: 'projects' }, ps.map(p => h('option', { value: p })))),
           h('label.f', h('span', 'Date', h('span.req', ' *')), inp('StartDate', { type: 'date', max: today(), onchange: () => { fromPrev(); dupCheck(); } })),
           sel('Shift', 'Shift', ['Day Shift', 'Night Shift'], false, () => { shiftPaint(); dupCheck(); }),
           sel('OppStatus', 'Status', [['', 'Choose…'], ...STATUSES], true)), prevSay, dupSay),
@@ -413,7 +416,7 @@ dialog::backdrop { background: rgba(10,14,20,.45); }
       ro ? null : h('div.bar', h('button.btn', { onclick: async () => { await save(); toast('Draft saved'); home(); } }, 'Save draft'), h('span.grow'),
         rec.state === 'ready' ? h('span.small.muted', 'Ready to sync. Changes are saved as you type.') : null,
         h('button.btn.primary', { onclick: async () => {
-          const miss = [!S(V.Vessel) && 'the vessel', !S(V.StartDate) && 'the date', !S(V.OppStatus) && 'the status',
+          const miss = [!S(V.Vessel) && 'the vessel', !S(V.project) && 'the project', !S(V.StartDate) && 'the date', !S(V.OppStatus) && 'the status',
             acts.some(a => (a.act || S(a.com)) && !a.time) && 'a time on each activity', acts.some(a => !a.act && S(a.com)) && 'what each activity is'].filter(Boolean);
           if (miss.length) { err.hidden = false; err.textContent = 'Still needed: ' + miss.join(', ') + '.'; window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
           rec.state = 'ready'; await save(); toast('Report finished: ready to sync'); home();
