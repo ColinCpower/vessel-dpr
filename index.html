@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#9b1111">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>Vessel DPR</title>
+<!--
+  CPower OIMS · Vessel DPR for tablets (offline).
+  Collects the vessel daily report with the same sections as OIMS › Vessel › + New DPR, keeps the reports on the tablet
+  (IndexedDB) and makes a sync file of the finished ones, which OIMS › Vessel DPR › "Import from tablet" saves.
+  Works with no signal once opened (sw.js caches the app). OIMS's "Tablet set-up file" gives it the vessels, projects,
+  drill types and each vessel's latest figures (Settings › Load set-up file).
+  Sync file: { app: 'oims-vessel-dpr-tablet', version: 1, device, exportedAt, reports: [{ id, savedAt, values, drills }] }
+-->
+<style>
+:root { --brand: #9b1111; --brand-ink: #fff; --brand-soft: #fbeaea; --ink: #1d2330; --muted: #6b7280; --line: #dde1e7; --bg: #f3f4f6; --surface: #fff;
+  --ok: #157a3c; --ok-bg: #e5f5ea; --warn: #9a5b00; --warn-bg: #fff3dc; --err: #b42318; --err-bg: #fde8e8; color-scheme: light; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+button, input, select, textarea { font: inherit; color: inherit; }
+header.top { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 12px; padding: 10px 16px; padding-top: max(10px, env(safe-area-inset-top));
+  background: var(--brand); color: var(--brand-ink); }
+header.top h1 { margin: 0; font-size: 20px; flex: 1; }
+.net { font-size: 13px; padding: 3px 10px; border-radius: 999px; background: rgba(255,255,255,.18); }
+main { max-width: 1100px; margin: 0 auto; padding: 16px 16px 120px; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; padding: 8px 16px; border-radius: 10px; border: 1px solid var(--line);
+  background: var(--surface); cursor: pointer; font-weight: 600; }
+.btn.primary { background: var(--brand); border-color: var(--brand); color: var(--brand-ink); }
+.btn.ghost { background: transparent; } .btn.small { min-height: 36px; padding: 4px 12px; font-size: 14px; }
+.btn:disabled { opacity: .5; cursor: not-allowed; }
+.row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.grow { flex: 1; }
+.muted { color: var(--muted); } .small { font-size: 14px; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+h2 { font-size: 15px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 22px 0 10px; }
+.list { display: flex; flex-direction: column; gap: 10px; }
+.rep { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.rep .what { flex: 1 1 240px; } .rep .what strong { display: block; font-size: 17px; }
+.pill { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 13px; background: var(--bg); border: 1px solid var(--line); }
+.pill.ok { background: var(--ok-bg); color: var(--ok); border-color: transparent; } .pill.warn { background: var(--warn-bg); color: var(--warn); border-color: transparent; }
+.pill.err { background: var(--err-bg); color: var(--err); border-color: transparent; }
+.empty { padding: 24px; text-align: center; color: var(--muted); }
+/* the form */
+.sec { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; margin-bottom: 14px; }
+.sec > h3 { margin: 0 0 12px; font-size: 14px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.sec h4 { margin: 14px 0 8px; font-size: 15px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px 14px; }
+.f { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.f > span { font-size: 13px; color: var(--muted); } .f .req { color: var(--err); }
+.f input, .f select, .f textarea, .sec textarea { width: 100%; min-height: 44px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.f small { font-size: 12px; color: var(--muted); min-height: 15px; }
+.f input:focus, .f select:focus, textarea:focus { outline: 2px solid var(--brand); outline-offset: 0; border-color: var(--brand); }
+.f.bad input, .f.bad select { border-color: var(--err); }
+.say { margin: 8px 0 0; font-size: 14px; color: var(--ok); } .say.bad { color: var(--err); font-weight: 600; }
+details.checks { border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; margin-bottom: 10px; }
+details.checks > summary { cursor: pointer; font-weight: 600; padding: 6px 0; }
+.yn-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 4px 20px; margin-top: 8px; }
+.yn-row { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; align-items: center; padding: 6px 0; border-bottom: 1px dashed var(--line); }
+.yn-row input.c { grid-column: 1 / -1; min-height: 38px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; }
+.yn { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.yn button { min-width: 58px; min-height: 40px; border: 0; background: #fff; cursor: pointer; font-weight: 600; }
+.yn button.on.y { background: var(--ok); color: #fff; } .yn button.on.n { background: var(--err); color: #fff; }
+.hse { display: grid; grid-template-columns: minmax(160px, 1fr) 90px 2fr; gap: 8px; align-items: center; margin-bottom: 6px; }
+.hse input { min-height: 40px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; width: 100%; }
+.drills { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px 14px; align-items: start; }
+.drill { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+.drill.on { border-color: var(--ok); background: var(--ok-bg); }
+.drill label { display: flex; gap: 10px; align-items: center; min-height: 36px; cursor: pointer; font-weight: 600; }
+.drill input[type=checkbox] { width: 22px; height: 22px; }
+.drill input.c { min-height: 38px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; width: 100%; }
+.bar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 6; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; padding: 10px 16px;
+  padding-bottom: max(10px, env(safe-area-inset-bottom)); background: var(--surface); border-top: 1px solid var(--line); box-shadow: 0 -4px 14px rgba(0,0,0,.06); }
+.note { padding: 10px 14px; border-radius: 10px; background: var(--warn-bg); margin: 0 0 14px; font-size: 14px; }
+.note.err { background: var(--err-bg); }
+#toast { position: fixed; left: 50%; bottom: 90px; transform: translateX(-50%); z-index: 20; display: flex; flex-direction: column; gap: 8px; align-items: center; pointer-events: none; }
+#toast div { background: #222; color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 15px; box-shadow: 0 6px 18px rgba(0,0,0,.25); }
+#toast div.err { background: var(--err); }
+dialog { border: 0; border-radius: 14px; padding: 20px; max-width: min(520px, 92vw); box-shadow: 0 12px 40px rgba(0,0,0,.3); }
+dialog::backdrop { background: rgba(10,14,20,.45); }
+@media (max-width: 640px) { .hse { grid-template-columns: 1fr 80px; } .hse input.c { grid-column: 1 / -1; } .yn-list { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header class="top"><h1>Vessel DPR</h1><span class="net" id="net"></span></header>
+<main id="app"><p class="empty">Loading…</p></main>
+<div id="toast" aria-live="polite"></div>
+<script>
+(() => {
+  'use strict';
+  const APP = 'oims-vessel-dpr-tablet';
+  // ---- the report's fields (the same as OIMS › Vessel › + New DPR; the names are the OIMS database columns) ----
+  const STATUSES = ['Offshore Operational', 'Standby Weather Day', 'Standby In Port', 'Standby Fault'];
+  const DAILY = [['MEOilCheck', 'Main engine oil'], ['MECoolant', 'Main engine coolant'], ['MEStrainer', 'Main engine sea strainer'], ['MEVisual', 'Main engine visual check'],
+    ['MEWaterflow', 'Main engine cooling water flow'], ['DTOil', 'Drive train / gearbox oil'], ['DTBelt', 'Drive train belts'], ['DTVisual', 'Drive train visual check'],
+    ['JetBearing', 'Jet bearings'], ['JetRams', 'Jet rams'], ['HydOil', 'Hydraulic oil'], ['GenOil', 'Generator oil'], ['GenCoolant', 'Generator coolant'],
+    ['GenStrainer', 'Generator sea strainer'], ['GenVisual', 'Generator visual check'], ['BattChargers', 'Battery chargers'], ['BattCross', 'Battery cross-tie'],
+    ['Battstatus', 'Battery status'], ['Propulsys', 'Propulsion system'], ['Steering', 'Steering'], ['GPSSetup', 'GPS set up'], ['AISSetup', 'AIS set up'],
+    ['EchoSound', 'Echo sounder'], ['RadarSetup', 'Radar set up'], ['ChartPlot', 'Chart plotter'], ['SeaMarsh', 'Sea Marshall'], ['GMDSS', 'GMDSS'],
+    ['Nav', 'Navigation lights'], ['Alarms', 'Alarms'], ['Whistle', 'Whistle / horn'], ['PassPlan', 'Passage plan']];
+  const WEEKLY = [['WEDSC', 'DSC test call', 'WEDCSCom'], ['WEquip', 'Safety equipment', 'WEquipCom'], ['WEUKHO', 'UKHO notices / charts', 'WEUKHOCom'],
+    ['WEHatch', 'Hatches', 'WEHatchCom'], ['WEExhaust', 'Exhausts', 'WEExhaustCom'], ['WEPipe', 'Pipework', 'WePipeCom'], ['WEMOB', 'MOB equipment', 'WEMOBCom'],
+    ['WEMoor', 'Mooring lines', 'WEMoorCom'], ['WEAnchor', 'Anchor', 'WEAnchorCom'], ['WeNAV', 'Navigation equipment', 'WENavCom'], ['WEMain', 'Maintenance', 'WEMainCOm'],
+    ['WEGarb', 'Garbage', 'WEGarbCom'], ['WECleanDek', 'Deck clean', 'WECleanDekCom'], ['WeGally', 'Galley', 'WegallyCom'], ['WEPOD', 'POD', 'WEPODCom'],
+    ['WESpill', 'Spill kit', 'WESpilCom'], ['WEDoor', 'Doors', 'WEDoorCom']];
+  const MONTHLY = [['MBow', 'Bow / fenders', 'MBowCom'], ['MLifeR', 'Liferaft', 'MLifeRCom'], ['MLifeB', 'Lifebuoys', 'MLifeBCom'], ['MLifeJ', 'Lifejackets', 'MLifeJCom'],
+    ['MSART', 'SART', 'MSARTCom'], ['MBrass', 'Brass', 'MBrassCom'], ['MEngine', 'Engine room', 'MEngineCom'], ['MComp', 'Compass', 'MCompCom'], ['MBilge', 'Bilge', 'MBilgeCom'],
+    ['MSTATx', 'Sat transmitter', 'MSATxCom'], ['MSmoke', 'Smoke detectors', 'MSmokeCom'], ['MDEFIB', 'Defibrillator', 'MDEFIBCom'], ['MHatch', 'Escape hatches', 'MhatchCom'],
+    ['MVHFhand', 'Handheld VHF', 'MVHFhandCom'], ['MPortFire', 'Portable fire extinguishers', 'MportFireCom'], ['MBatt', 'Batteries', 'MBattCom'], ['MNavCard', 'Nav cards', 'MNavCardCom'],
+    ['MStop', 'Emergency stops', 'MStopCom'], ['MExpire', 'Expiry dates', 'MExpireComs'], ['MMast', 'Mast', 'MMastCom'], ['MFirePum', 'Fire pump', 'MFriePumCom'], ['MFlush', 'Flush', 'MFlushCom']];
+  const HSE = [['NoSOC', 'Safety observations (SOC)'], ['NoQHSE', 'QHSE reports'], ['NearMiss', 'Near misses', 'NearMissComment'], ['Environmental', 'Environmental', 'EnvironmentalComments'],
+    ['Incidents', 'Incidents', 'IncidentsComments'], ['FirstAidCases', 'First aid cases', 'FirstAidComments'], ['NoMedicalTreatmentsCases', 'Medical treatment cases', 'MedicalComments'],
+    ['NoRestrictedWorkCases', 'Restricted work cases', 'RestrictedWorkComments'], ['NoLostTimeInjury', 'Lost time injuries', 'LostTimeComments']];
+  const HOURS = [['numeric_20', 'Port engine'], ['numeric_21', 'STBD engine'], ['numeric_22', 'Port generator'], ['numeric_23', 'STBD generator'], ['numeric_24', 'Port jet'], ['numeric_25', 'STBD jet']];
+  const DRILLS = ['Fire Drill', 'Abandon Ship', 'MOB', 'Oil Spill', 'Medical Emergency', 'Main Engine Failure', 'Steering Gear Failure', 'Collision & Flooding', 'Muster Drill'];
+  const CARRY = ['project', 'master', 'crew1', 'crew2', 'crew3', 'masterNight', 'crew1Night', 'crew2Night', 'crew3Night'];
+
+  // ---- little helpers ----
+  const $ = s => document.querySelector(s);
+  function h(tag, attrs, ...kids) {
+    const [t, ...cls] = tag.split('.'); const e = document.createElement(t || 'div');
+    if (cls.length) e.className = cls.join(' ');
+    if (attrs && (typeof attrs !== 'object' || attrs instanceof Node || Array.isArray(attrs))) { kids.unshift(attrs); attrs = null; }
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v == null || v === false) continue;
+      if (k.startsWith('on') && typeof v === 'function') e.addEventListener(k.slice(2), v);
+      else if (k === 'value') e.value = v; else if (k === 'checked') e.checked = !!v; else if (k === 'hidden') e.hidden = !!v;
+      else e.setAttribute(k, v === true ? '' : v);
+    }
+    for (const c of kids.flat(Infinity)) if (c != null && c !== false) e.append(c.nodeType ? c : document.createTextNode(String(c)));
+    return e;
+  }
+  const S = v => (v == null ? '' : String(v).trim());
+  // fills the page, leaving out the parts not shown (null)
+  const show = (...kids) => $('#app').replaceChildren(...kids.flat().filter(k => k != null && k !== false));
+  const n = v => { if (v == null || S(v) === '') return null; const x = Number(String(v).replace(',', '.')); return Number.isFinite(x) ? x : null; };
+  const fmt = v => (v == null ? '—' : Number(v).toLocaleString('en-GB', { maximumFractionDigits: 2 }));
+  const iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const today = () => iso(new Date());
+  const uk = d => (d ? new Date(d + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }) : '');
+  const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+  function toast(msg, kind) { const t = h('div' + (kind === 'err' ? '.err' : ''), msg); $('#toast').append(t); setTimeout(() => t.remove(), 3500); }
+  function ask(title, text, okLabel, cancelLabel = 'Cancel') {
+    return new Promise(res => {
+      const d = h('dialog', h('h3', { style: 'margin:0 0 8px' }, title), h('p', text),
+        h('div.row', { style: 'justify-content:flex-end' }, h('button.btn', { onclick: () => { d.close(); res(false); } }, cancelLabel), h('button.btn.primary', { onclick: () => { d.close(); res(true); } }, okLabel)));
+      document.body.append(d); d.addEventListener('close', () => d.remove()); d.showModal();
+    });
+  }
+
+  // ---- storage on the tablet (IndexedDB): reports, and settings / set-up ----
+  let dbP = null;
+  const db = () => dbP || (dbP = new Promise((res, rej) => {
+    const r = indexedDB.open('oims-vessel-dpr', 1);
+    r.onupgradeneeded = () => { r.result.createObjectStore('reports', { keyPath: 'id' }); r.result.createObjectStore('kv', { keyPath: 'k' }); };
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  }));
+  const tx = async (store, mode, fn) => { const d = await db(); return new Promise((res, rej) => { const t = d.transaction(store, mode), s = t.objectStore(store); let out; const r = fn(s); if (r) r.onsuccess = () => { out = r.result; }; t.oncomplete = () => res(out); t.onerror = () => rej(t.error); }); };
+  const allReports = () => tx('reports', 'readonly', s => s.getAll());
+  const putReport = r => tx('reports', 'readwrite', s => s.put(r));
+  const delReport = id => tx('reports', 'readwrite', s => s.delete(id));
+  const getKV = async k => ((await tx('kv', 'readonly', s => s.get(k))) || {}).v;
+  const setKV = (k, v) => tx('kv', 'readwrite', s => s.put({ k, v }));
+  // ask the browser to keep the data (not clear it when space is short)
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+
+  let setup = null, settings = {};
+  const vessels = reps => [...new Set([...(setup && setup.vessels || []), ...(settings.vessels || []), ...reps.map(r => S(r.values.Vessel))].filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const projects = reps => [...new Set([...(setup && setup.projects || []), ...reps.map(r => S(r.values.project))].filter(Boolean))].sort();
+  const drillTypes = () => [...new Set([...DRILLS, ...(setup && setup.drillTypes || [])].filter(Boolean))];
+
+  // online / offline
+  const net = () => { const e = $('#net'); e.textContent = navigator.onLine ? 'Online' : 'Offline'; };
+  addEventListener('online', net); addEventListener('offline', net); net();
+
+  // ---- home: the reports on this tablet ----
+  async function home() {
+    const reps = (await allReports()).sort((a, b) => S(b.values.StartDate).localeCompare(S(a.values.StartDate)) || S(b.savedAt).localeCompare(S(a.savedAt)));
+    const drafts = reps.filter(r => r.state === 'draft'), ready = reps.filter(r => r.state === 'ready'), sent = reps.filter(r => r.state === 'sent');
+    const card = r => h('div.card.rep', h('div.what', h('strong', `${S(r.values.Vessel) || 'No vessel yet'} · ${uk(r.values.StartDate)}`),
+        h('span.muted.small', [S(r.values.Shift) || 'Day Shift', S(r.values.OppStatus) || 'no status', (r.drills || []).length ? `${r.drills.length} drill${r.drills.length === 1 ? '' : 's'}` : '',
+          r.state === 'sent' && r.sentAt ? `sent ${new Date(r.sentAt).toLocaleDateString('en-GB')}` : ''].filter(Boolean).join(' · '))),
+      h('span.pill' + (r.state === 'ready' ? '.ok' : r.state === 'draft' ? '.warn' : ''), r.state === 'draft' ? 'Draft' : r.state === 'ready' ? 'Ready to sync' : 'Sent'),
+      h('button.btn.small', { onclick: () => form(r.id) }, r.state === 'sent' ? 'View' : 'Open'),
+      r.state !== 'sent' ? h('button.btn.small.ghost', { onclick: async () => { if (await ask('Delete this report?', `${S(r.values.Vessel) || 'Report'} · ${uk(r.values.StartDate)} will be removed from this tablet.`, 'Delete')) { await delReport(r.id); home(); } } }, 'Delete') : null);
+    const sec = (title, list, emptyText) => [h('h2', `${title} (${list.length})`), list.length ? h('div.list', list.map(card)) : h('p.muted.small', emptyText)];
+    show(
+      !setup ? h('p.note', 'No set-up file loaded yet: vessel and project lists start empty, and reports can’t start from the vessel’s last figures. In OIMS › Vessel › Vessel DPR, click “Tablet set-up file”, then here open Settings › Load set-up file.') : null,
+      h('div.row', h('button.btn.primary', { onclick: () => form(null) }, '+ New report'),
+        h('button.btn', { disabled: !ready.length, onclick: () => makeSync(ready) }, `Make sync file${ready.length ? ` (${ready.length})` : ''}`),
+        h('span.grow'), h('button.btn.ghost', { onclick: settingsPage }, 'Settings')),
+      ...sec('Drafts', drafts, 'No drafts.'),
+      ...sec('Ready to sync', ready, 'Nothing waiting. Finish a report to add it here.'),
+      h('details', h('summary', h('h2', { style: 'display:inline' }, `Sent (${sent.length})`)), sent.length ? h('div.list', sent.slice(0, 60).map(card)) : h('p.muted.small', 'None yet.'),
+        sent.length ? h('p.small.muted', 'Sent reports stay here so a sync file can be made again if one went missing (Settings).') : null));
+    window.scrollTo(0, 0);
+  }
+
+  // ---- the sync file: finished reports, for OIMS › Vessel DPR › Import from tablet ----
+  async function makeSync(list, again) {
+    if (!list.length) return;
+    const file = { app: APP, version: 1, device: S(settings.device) || 'Tablet', exportedAt: new Date().toISOString(),
+      reports: list.map(r => ({ id: r.id, savedAt: r.savedAt, values: r.values, drills: r.drills || [] })) };
+    const name = `vessel-dpr-sync-${(S(settings.device) || 'tablet').replace(/[^a-z0-9]+/gi, '-').toLowerCase()}-${today()}-${new Date().toTimeString().slice(0, 5).replace(':', '')}.json`;
+    const blob = new Blob([JSON.stringify(file, null, 1)], { type: 'application/json' });
+    const f = new File([blob], name, { type: 'application/json' });
+    let shared = false;
+    try { if (navigator.canShare && navigator.canShare({ files: [f] })) { await navigator.share({ files: [f], title: 'Vessel DPR sync file', text: `${list.length} vessel DPR${list.length === 1 ? '' : 's'} for OIMS` }); shared = true; } }
+    catch (e) { if (e && e.name === 'AbortError') return; }
+    if (!shared) { const a = h('a', { href: URL.createObjectURL(blob), download: name }); document.body.append(a); a.click(); a.remove(); }
+    if (again) { toast('Sync file made again'); return; }
+    if (await ask('Did the file go?', `If the sync file was sent (or saved to send), mark the ${list.length} report${list.length === 1 ? '' : 's'} as sent. OIMS skips any report it already has, so sending a file twice does no harm.`, 'Mark as sent', 'Not yet')) {
+      const at = new Date().toISOString();
+      for (const r of list) await putReport({ ...r, state: 'sent', sentAt: at });
+      toast(`${list.length} report${list.length === 1 ? '' : 's'} marked as sent`);
+      home();
+    }
+  }
+
+  // ---- settings: tablet name, set-up file, re-send, backup ----
+  async function settingsPage() {
+    const reps = await allReports();
+    const nameIn = h('input', { value: S(settings.device), placeholder: 'e.g. CWind Sword tablet' });
+    const vesselIn = h('input', { placeholder: 'Add a vessel name' });
+    const loadIn = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: async () => {
+      const f = loadIn.files[0]; if (!f) return;
+      try { const d = JSON.parse(await f.text()); if (d.app !== APP || d.kind !== 'setup') throw new Error('not a set-up file');
+        setup = d; await setKV('setup', d); toast(`Set-up loaded: ${d.vessels.length} vessels, ${d.projects.length} projects`); settingsPage();
+      } catch (e) { toast('That isn’t a set-up file from OIMS (Vessel DPR › Tablet set-up file).', 'err'); } } });
+    const since = new Date(Date.now() - 30 * 864e5).toISOString();
+    const recent = reps.filter(r => r.state === 'sent' && S(r.sentAt) >= since);
+    show(
+      h('div.row', h('button.btn', { onclick: home }, '‹ Back'), h('h2', { style: 'margin:0' }, 'Settings')),
+      h('div.sec', h('h3', 'This tablet'),
+        h('label.f', h('span', 'Tablet name (shows in OIMS as who sent the reports)'), nameIn),
+        h('div.row', { style: 'margin-top:10px' }, h('button.btn.primary', { onclick: async () => { settings.device = S(nameIn.value); await setKV('settings', settings); toast('Saved'); } }, 'Save name'))),
+      h('div.sec', h('h3', 'Set-up from OIMS'),
+        h('p.small', setup ? `Loaded ${new Date(setup.madeAt).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })}: ${setup.vessels.length} vessels, ${setup.projects.length} projects, the latest figures for ${Object.keys(setup.last || {}).length} vessel${Object.keys(setup.last || {}).length === 1 ? '' : 's'}.` : 'Not loaded yet.'),
+        h('p.small.muted', 'In OIMS › Vessel › Vessel DPR click “Tablet set-up file”, get the file onto this tablet (email, Teams or OneDrive), then load it here. Load a new one now and then to keep the lists up to date.'),
+        h('div.row', h('button.btn', { onclick: () => loadIn.click() }, 'Load set-up file'), loadIn)),
+      h('div.sec', h('h3', 'Extra vessels'), h('p.small.muted', 'Vessels to offer that aren’t in the set-up file.'),
+        h('div.row', vesselIn, h('button.btn', { onclick: async () => { const v = S(vesselIn.value); if (!v) return; settings.vessels = [...new Set([...(settings.vessels || []), v])]; await setKV('settings', settings); settingsPage(); } }, 'Add')),
+        (settings.vessels || []).length ? h('div.row', { style: 'margin-top:8px' }, settings.vessels.map(v => h('span.pill', v, ' ', h('button.btn.small.ghost', { onclick: async () => { settings.vessels = settings.vessels.filter(x => x !== v); await setKV('settings', settings); settingsPage(); } }, '✕')))) : null),
+      h('div.sec', h('h3', 'Send again'), h('p.small.muted', `If a sync file went missing, make one again with the reports sent in the last 30 days (${recent.length}). OIMS skips any it already has.`),
+        h('button.btn', { disabled: !recent.length, onclick: () => makeSync(recent, true) }, 'Make sync file again')),
+      h('div.sec', h('h3', 'Backup'), h('p.small.muted', `All ${reps.length} report${reps.length === 1 ? '' : 's'} on this tablet, in one file (the same format as a sync file).`),
+        h('button.btn', { disabled: !reps.length, onclick: () => makeSync(reps, true) }, 'Make backup file')),
+      h('p.small.muted', `Vessel DPR for tablets · works offline · ${navigator.onLine ? 'online now' : 'offline now'}`));
+  }
+
+  // ---- the report form ----
+  async function form(id) {
+    const reps = await allReports();
+    const rec = id ? reps.find(r => r.id === id) : { id: 'tab-' + uid(), state: 'draft', values: { StartDate: today(), Shift: 'Day Shift' }, drills: [] };
+    if (!rec) return home();
+    const V = rec.values, ro = rec.state === 'sent';
+    const drills = new Map((rec.drills || []).map(([t, c]) => [t, c || '']));
+    for (const [f] of HSE) if (V[f] == null) V[f] = '0';
+    let saveT = 0;
+    const touch = () => { if (ro) return; clearTimeout(saveT); saveT = setTimeout(save, 400); };
+    async function save() { clearTimeout(saveT); rec.values = V; rec.drills = [...drills]; rec.savedAt = new Date().toISOString(); await putReport(rec); }
+
+    const inp = (col, attrs = {}) => h('input', { name: col, value: V[col] ?? '', disabled: ro, ...attrs, oninput: e => { V[col] = e.target.value; touch(); if (attrs.on) attrs.on(); }, on: null });
+    const fld = (col, label, attrs = {}, req) => h('label.f', h('span', label, req ? h('span.req', ' *') : null), inp(col, attrs), attrs.hint !== undefined ? h('small', { 'data-hint': col }, attrs.hint) : null);
+    const num = (col, label, attrs = {}) => fld(col, label, { type: 'number', step: 'any', inputmode: 'decimal', hint: '', ...attrs });
+    const sel = (col, label, opts, req, on) => h('label.f', h('span', label, req ? h('span.req', ' *') : null),
+      h('select', { name: col, disabled: ro, onchange: e => { V[col] = e.target.value; touch(); if (on) on(); } }, opts.map(o => { const [v, l] = Array.isArray(o) ? o : [o, o]; const op = h('option', { value: v }, l); if (S(V[col]) === v) op.selected = true; return op; })));
+    const sec = (title, ...kids) => h('section.sec', h('h3', title), ...kids);
+    const grid = (...kids) => h('div.grid', ...kids);
+    const hint = (col, t) => { const e = document.querySelector(`[data-hint="${col}"]`); if (e) e.textContent = t || ''; };
+
+    // fuel / water add up
+    const fuelSay = h('p.say'), waterSay = h('p.say');
+    const addUp = () => {
+      const a = n(V.FuelStart), e = n(V.FuelEnd), want = a == null ? null : a + (n(V.FuelIn) || 0) + (n(V.FuelBunkered) || 0) - (n(V.FuelUsed) || 0);
+      fuelSay.className = 'say' + (want != null && e != null && Math.abs(want - e) > 1 ? ' bad' : '');
+      fuelSay.textContent = want == null ? '' : e == null ? `Finish should be ${fmt(want)} L.` : Math.abs(want - e) > 1 ? `Doesn’t add up: start + in + bunkered − used = ${fmt(want)} L.` : 'Adds up ✓';
+      const wa = n(V.WaterStart), we = n(V.WaterEnd), ww = wa == null ? null : wa + (n(V.FWIn) || 0) - (n(V.FWUsed) || 0);
+      waterSay.className = 'say' + (ww != null && we != null && Math.abs(ww - we) > 1 ? ' bad' : '');
+      waterSay.textContent = ww == null ? '' : we == null ? `Finish should be ${fmt(ww)}.` : Math.abs(ww - we) > 1 ? `Doesn’t add up: expected ${fmt(ww)}.` : 'Adds up ✓';
+    };
+    const fa = { on: addUp };
+    // start from the vessel's report before (on this tablet, else the set-up file's latest figures)
+    const prevSay = h('p.small.muted');
+    function fromPrev() {
+      const v = S(V.Vessel), d = S(V.StartDate);
+      if (!v) { prevSay.textContent = ''; return; }
+      const mine = reps.filter(r => r.id !== rec.id && S(r.values.Vessel) === v && S(r.values.StartDate) <= d).sort((a, b) => S(b.values.StartDate).localeCompare(S(a.values.StartDate)))[0];
+      const last = setup && setup.last && setup.last[v];
+      const p = mine && (!last || S(mine.values.StartDate) >= S(last.date)) ? { ...mine.values, date: mine.values.StartDate } : last ? { ...last } : null;
+      if (!p) { prevSay.textContent = `No earlier report for ${v}.`; return; }
+      const set = (k, val) => { if (S(V[k]) || val == null || S(val) === '') return; V[k] = String(val); const e = document.querySelector(`[name="${k}"]`); if (e) e.value = V[k]; };
+      CARRY.forEach(k => set(k, p[k]));
+      set('FuelStart', p.FuelEnd); set('WaterStart', p.WaterEnd);
+      HOURS.forEach(([f]) => hint(f, p[f] != null && S(p[f]) !== '' ? `Last: ${fmt(n(p[f]))}` : ''));
+      prevSay.textContent = `Started from ${v}’s report of ${uk(S(p.date))}: project, crew, and fuel and water on board at start. Check them.`;
+      addUp(); touch();
+    }
+    const dupSay = h('p.small');
+    const dupCheck = () => { const same = reps.find(r => r.id !== rec.id && S(r.values.Vessel) === S(V.Vessel) && S(r.values.StartDate) === S(V.StartDate) && S(r.values.Shift || 'Day Shift') === S(V.Shift || 'Day Shift'));
+      dupSay.className = 'small' + (same ? ' say bad' : ''); dupSay.textContent = same ? `This tablet already has a ${S(V.Shift || 'Day Shift').toLowerCase()} report for ${S(V.Vessel)} on ${uk(V.StartDate)}.` : ''; };
+
+    // Yes / No checks
+    const yn = ([f, l, c]) => {
+      const bY = h('button.y', { type: 'button', disabled: ro }, 'Yes'), bN = h('button.n', { type: 'button', disabled: ro }, 'No');
+      const paint = () => { bY.classList.toggle('on', V[f] === '1'); bN.classList.toggle('on', V[f] === '0'); };
+      bY.onclick = () => { V[f] = V[f] === '1' ? '' : '1'; paint(); touch(); }; bN.onclick = () => { V[f] = V[f] === '0' ? '' : '0'; paint(); touch(); };
+      paint();
+      const row = h('div.yn-row', h('span', l), h('span.yn', bY, bN), c ? h('input.c', { name: c, value: V[c] ?? '', placeholder: 'Comment', disabled: ro, oninput: e => { V[c] = e.target.value; touch(); } }) : null);
+      row._paint = paint; return row;
+    };
+    const checks = (list, title, open) => {
+      const rows = list.map(yn);
+      return h('details.checks', { open }, h('summary', title),
+        ro ? null : h('div.row', { style: 'margin-top:6px' }, h('button.btn.small', { type: 'button', onclick: () => { list.forEach(([f]) => { V[f] = '1'; }); rows.forEach(r => r._paint()); touch(); } }, 'All Yes'),
+          h('button.btn.small.ghost', { type: 'button', onclick: () => { list.forEach(([f]) => { delete V[f]; }); rows.forEach(r => r._paint()); touch(); } }, 'Clear')),
+        h('div.yn-list', rows));
+    };
+
+    // drills
+    const drillBox = h('div.drills');
+    const drillCard = t => {
+      const com = h('input.c', { placeholder: 'What was done, who took part…', value: drills.get(t) || '', hidden: !drills.has(t), disabled: ro, oninput: e => { if (drills.has(t)) { drills.set(t, e.target.value); touch(); } } });
+      const cb = h('input', { type: 'checkbox', checked: drills.has(t), disabled: ro, onchange: e => { if (e.target.checked) { drills.set(t, com.value); com.hidden = false; com.focus(); } else { drills.delete(t); com.hidden = true; } card.classList.toggle('on', e.target.checked); touch(); } });
+      const card = h('div.drill' + (drills.has(t) ? '.on' : ''), h('label', cb, t), com);
+      return card;
+    };
+    const types = [...new Set([...drillTypes(), ...drills.keys()])];
+    drillBox.append(...types.map(drillCard));
+    const otherIn = h('input', { placeholder: 'Another drill, e.g. Black-out', disabled: ro, style: 'flex:1 1 220px;min-height:44px;padding:8px 10px;border:1px solid var(--line);border-radius:8px' });
+    const addOther = () => { const t = S(otherIn.value).replace(/\s+/g, ' '); if (!t) return; if (![...drillBox.querySelectorAll('label')].some(l => l.textContent.toLowerCase() === t.toLowerCase())) { drills.set(t, ''); drillBox.append(drillCard(t)); touch(); } otherIn.value = ''; };
+    otherIn.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addOther(); } });
+
+    const vs = vessels(reps), ps = projects(reps);
+    const dayCrew = grid(fld('master', 'Master'), fld('crew1', 'Crew 1'), fld('crew2', 'Crew 2'), fld('crew3', 'Crew 3'));
+    const nightCrew = grid(fld('masterNight', 'Master (night)'), fld('crew1Night', 'Crew 1 (night)'), fld('crew2Night', 'Crew 2 (night)'), fld('crew3Night', 'Crew 3 (night)'));
+    const shiftPaint = () => { const night = /night/i.test(S(V.Shift)); dayCrew.hidden = night; nightCrew.hidden = !night; };
+    const vesselField = h('label.f', h('span', 'Vessel', h('span.req', ' *')), inp('Vessel', { list: 'vessels', placeholder: vs.length ? 'Type or choose' : 'Type the vessel name', autocomplete: 'off',
+      onchange: () => { V.Vessel = S(V.Vessel).replace(/\s+/g, ' '); fromPrev(); dupCheck(); } }), h('datalist', { id: 'vessels' }, vs.map(v => h('option', { value: v }))));
+    const err = h('p.note.err', { hidden: true });
+
+    show(
+      h('div.row', { style: 'margin-bottom:12px' }, h('button.btn', { onclick: async () => { if (!ro) await save(); home(); } }, '‹ Reports'), h('span.grow'),
+        h('span.pill' + (rec.state === 'ready' ? '.ok' : rec.state === 'draft' ? '.warn' : ''), rec.state === 'draft' ? 'Draft · saved as you type' : rec.state === 'ready' ? 'Ready to sync' : 'Sent (read only)')),
+      ro ? h('p.note', 'This report has been sent to OIMS, so it can’t be changed here. Make any corrections in OIMS.') : null,
+      err,
+      sec('Report', grid(vesselField,
+          h('label.f', h('span', 'Project'), inp('project', { list: 'projects', autocomplete: 'off' }), h('datalist', { id: 'projects' }, ps.map(p => h('option', { value: p })))),
+          h('label.f', h('span', 'Date', h('span.req', ' *')), inp('StartDate', { type: 'date', max: today(), onchange: () => { fromPrev(); dupCheck(); } })),
+          sel('Shift', 'Shift', ['Day Shift', 'Night Shift'], false, () => { shiftPaint(); dupCheck(); }),
+          sel('OppStatus', 'Status', [['', 'Choose…'], ...STATUSES], true)), prevSay, dupSay),
+      sec('Crew and people on board', dayCrew, nightCrew,
+        grid(fld('MasterStart', 'Master on', { type: 'time' }), fld('MasterEnd', 'Master off', { type: 'time' }), fld('CrewStart', 'Crew on', { type: 'time' }), fld('Crewend', 'Crew off', { type: 'time' })),
+        grid(num('POB', 'People on board'), num('Total_Pax_On', 'Passengers on'), num('Total_Pax_Off', 'Passengers off'), num('TotalTransfers', 'Transfers'), num('Current_POB', 'POB now'))),
+      sec('Fuel (litres)', grid(num('FuelStart', 'On board at start', fa), num('FuelIn', 'Transferred in', fa), num('FuelBunkered', 'Bunkered', fa), num('FuelUsed', 'Used in operations', fa), num('FuelEnd', 'On board at finish', fa)), fuelSay,
+        h('h4', 'Fresh water'), grid(num('WaterStart', 'On board at start', fa), num('FWIn', 'Bunkered', fa), num('FWUsed', 'Used', fa), num('WaterEnd', 'On board at finish', fa)), waterSay,
+        h('h4', 'Oils and coolant'), grid(num('LubIn', 'Lube oil in'), num('LubUsed', 'Lube oil used'), num('Coolant', 'Coolant'))),
+      sec('Running hours at midnight', grid(...HOURS.map(([f, l]) => num(f, l)))),
+      sec('Pre-departure checks', checks(DAILY, `Daily checks (${DAILY.length})`, true),
+        h('label.f', h('span', 'Comments on the checks'), h('textarea', { name: 'CheckComments', rows: 3, disabled: ro, oninput: e => { V.CheckComments = e.target.value; touch(); } }, V.CheckComments || ''))),
+      sec('Conditions at departure', grid(fld('DepartWindSpeed', 'Wind speed (kn)', { inputmode: 'decimal' }), fld('DepartWindDir', 'Wind from (°)', { inputmode: 'numeric' }),
+        fld('DepartHS', 'Wave height Hs (m)', { inputmode: 'decimal' }), fld('DepartWavedir', 'Wave direction (°)', { inputmode: 'numeric' }), sel('DepartLight', 'Light', [['', '—'], 'Low', 'Medium', 'High']))),
+      sec('Weekly and monthly checks', h('p.small.muted', 'Only on the days they are done.'), checks(WEEKLY, `Weekly checks (${WEEKLY.length})`, false), checks(MONTHLY, `Monthly checks (${MONTHLY.length})`, false)),
+      sec('HSE', ...HSE.map(([f, l, c]) => h('div.hse', h('span', l), h('input', { name: f, type: 'number', min: 0, step: 1, inputmode: 'numeric', value: V[f] ?? '0', disabled: ro, oninput: e => { V[f] = e.target.value; touch(); } }),
+        c ? h('input.c', { name: c, placeholder: 'Comment', value: V[c] ?? '', disabled: ro, oninput: e => { V[c] = e.target.value; touch(); } }) : h('span')))),
+      sec('Drills carried out', h('p.small.muted', 'Tick each drill held on this shift and say what was done.'), drillBox,
+        ro ? null : h('div.row', { style: 'margin-top:10px' }, otherIn, h('button.btn', { type: 'button', onclick: addOther }, '+ Add drill'))),
+      ro ? null : h('div.bar', h('button.btn', { onclick: async () => { await save(); toast('Draft saved'); home(); } }, 'Save draft'), h('span.grow'),
+        rec.state === 'ready' ? h('span.small.muted', 'Ready to sync. Changes are saved as you type.') : null,
+        h('button.btn.primary', { onclick: async () => {
+          const miss = [!S(V.Vessel) && 'the vessel', !S(V.StartDate) && 'the date', !S(V.OppStatus) && 'the status'].filter(Boolean);
+          if (miss.length) { err.hidden = false; err.textContent = 'Still needed: ' + miss.join(', ') + '.'; window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+          rec.state = 'ready'; await save(); toast('Report finished: ready to sync'); home();
+        } }, rec.state === 'ready' ? 'Done' : 'Finish report')));
+    shiftPaint(); addUp(); dupCheck();
+    if (!id) { if (S(V.Vessel)) fromPrev(); setTimeout(() => { const e = document.querySelector('[name="Vessel"]'); if (e) e.focus(); }, 50); }
+    else if (S(V.Vessel)) { const v = S(V.Vessel); const last = setup && setup.last && setup.last[v]; if (last) HOURS.forEach(([f]) => hint(f, last[f] != null ? `Last: ${fmt(n(last[f]))}` : '')); }
+    window.scrollTo(0, 0);
+  }
+
+  // ---- start ----
+  (async () => {
+    try { setup = (await getKV('setup')) || null; settings = (await getKV('settings')) || {}; }
+    catch (e) { show(h('p.note.err', 'This browser can’t store reports (private browsing or storage blocked). Open the app in Chrome normally.')); return; }
+    home();
+  })();
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+})();
+</script>
+</body>
+</html>
