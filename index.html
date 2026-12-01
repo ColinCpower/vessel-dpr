@@ -14,7 +14,8 @@
   (IndexedDB) and makes a sync file of the finished ones, which OIMS › Vessel DPR › "Import from tablet" saves.
   Works with no signal once opened (sw.js caches the app). OIMS's "Tablet set-up file" gives it the vessels, projects,
   drill types and each vessel's latest figures (Settings › Load set-up file).
-  Sync file: { app: 'oims-vessel-dpr-tablet', version: 1, device, exportedAt, reports: [{ id, savedAt, values, drills }] }
+  Sync file: { app: 'oims-vessel-dpr-tablet', version: 1, device, exportedAt, reports: [{ id, savedAt, values, drills, acts }] }
+  acts: the activity log, [{ time 'HH:MM', act (the vessel form's code), loc, people, fuel, water, com }]
 -->
 <style>
 :root { --brand: #9b1111; --brand-ink: #fff; --brand-soft: #fbeaea; --ink: #1d2330; --muted: #6b7280; --line: #dde1e7; --bg: #f3f4f6; --surface: #fff;
@@ -73,6 +74,11 @@ details.checks > summary { cursor: pointer; font-weight: 600; padding: 6px 0; }
 .drill label { display: flex; gap: 10px; align-items: center; min-height: 36px; cursor: pointer; font-weight: 600; }
 .drill input[type=checkbox] { width: 22px; height: 22px; }
 .drill input.c { min-height: 38px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; width: 100%; }
+.acts { display: flex; flex-direction: column; gap: 10px; }
+.act { border: 1px solid var(--line); border-left: 5px solid #0b5c7a; border-radius: 6px 10px 10px 6px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.act-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
+.act .f { flex: 1 1 160px; min-width: 0; } .act .f.t { flex: 0 0 130px; } .act .f.n { flex: 0 0 110px; } .act .f.w { flex: 2 1 240px; } .act .f.c { flex: 1 1 100%; }
+.act .x { flex: none; min-height: 44px; }
 .bar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 6; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; padding: 10px 16px;
   padding-bottom: max(10px, env(safe-area-inset-bottom)); background: var(--surface); border-top: 1px solid var(--line); box-shadow: 0 -4px 14px rgba(0,0,0,.06); }
 .note { padding: 10px 14px; border-radius: 10px; background: var(--warn-bg); margin: 0 0 14px; font-size: 14px; }
@@ -116,6 +122,13 @@ dialog::backdrop { background: rgba(10,14,20,.45); }
     ['Incidents', 'Incidents', 'IncidentsComments'], ['FirstAidCases', 'First aid cases', 'FirstAidComments'], ['NoMedicalTreatmentsCases', 'Medical treatment cases', 'MedicalComments'],
     ['NoRestrictedWorkCases', 'Restricted work cases', 'RestrictedWorkComments'], ['NoLostTimeInjury', 'Lost time injuries', 'LostTimeComments']];
   const HOURS = [['numeric_20', 'Port engine'], ['numeric_21', 'STBD engine'], ['numeric_22', 'Port generator'], ['numeric_23', 'STBD generator'], ['numeric_24', 'Port jet'], ['numeric_25', 'STBD jet']];
+  // the activity log's activities (codes the vessel form uses); a set-up file from OIMS can replace the list
+  const ACTS = [['Team Board', 'CPower team boards', 'on'], ['SAIL_TRAN', 'Sailing (transit)'], ['SAIL_IN', 'Arriving (into the field or port)'],
+    ['CREW Down', 'Technicians transferred to turbine', 'on'], ['CREW Up', 'Technicians picked up from turbine', 'off'],
+    ['RE-Fuel', 'Refuelling (fuel given out)', 'fuel'], ['DE-Fuel', 'De-fuelling (fuel taken back)', 'fuel'], ['CTV_BUNK', 'Bunkering the vessel', 'fuel'],
+    ['CRANE', 'Crane operation'], ['IDLE', 'Idle on site'], ['SB_WOW', 'Standby: waiting on weather'], ['SB_OTH', 'Standby: other reason'],
+    ['Field Standby', 'Standby in the field'], ['Standby', 'Standby'], ['BD_CTV', 'Breakdown: this vessel'], ['BD_OSV', 'Breakdown: support vessel'],
+    ['BD_OTH', 'Breakdown: other'], ['Port_Opp', 'Port operations'], ['Transit', 'Transit'], ['Team Off', 'CPower team leaves', 'off'], ['End Shift', 'End of shift'], ['OTHER', 'Other']];
   const DRILLS = ['Fire Drill', 'Abandon Ship', 'MOB', 'Oil Spill', 'Medical Emergency', 'Main Engine Failure', 'Steering Gear Failure', 'Collision & Flooding', 'Muster Drill'];
   const CARRY = ['project', 'master', 'crew1', 'crew2', 'crew3', 'masterNight', 'crew1Night', 'crew2Night', 'crew3Night'];
 
@@ -171,6 +184,9 @@ dialog::backdrop { background: rgba(10,14,20,.45); }
   let setup = null, settings = {};
   const vessels = reps => [...new Set([...(setup && setup.vessels || []), ...(settings.vessels || []), ...reps.map(r => S(r.values.Vessel))].filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const projects = reps => [...new Set([...(setup && setup.projects || []), ...reps.map(r => S(r.values.project))].filter(Boolean))].sort();
+  const activities = () => (setup && Array.isArray(setup.activities) && setup.activities.length ? setup.activities.map(a => [S(a.code), S(a.label) || S(a.code), S(a.kind)]) : ACTS);
+  const actKind = c => { const a = activities().find(x => x[0] === c); return a ? a[2] || '' : ''; };
+  const locations = () => [...new Set(['PORT', 'OWF', ...(setup && setup.locations || [])].filter(Boolean))];
   const drillTypes = () => [...new Set([...DRILLS, ...(setup && setup.drillTypes || [])].filter(Boolean))];
 
   // online / offline
@@ -182,7 +198,7 @@ dialog::backdrop { background: rgba(10,14,20,.45); }
     const reps = (await allReports()).sort((a, b) => S(b.values.StartDate).localeCompare(S(a.values.StartDate)) || S(b.savedAt).localeCompare(S(a.savedAt)));
     const drafts = reps.filter(r => r.state === 'draft'), ready = reps.filter(r => r.state === 'ready'), sent = reps.filter(r => r.state === 'sent');
     const card = r => h('div.card.rep', h('div.what', h('strong', `${S(r.values.Vessel) || 'No vessel yet'} · ${uk(r.values.StartDate)}`),
-        h('span.muted.small', [S(r.values.Shift) || 'Day Shift', S(r.values.OppStatus) || 'no status', (r.drills || []).length ? `${r.drills.length} drill${r.drills.length === 1 ? '' : 's'}` : '',
+        h('span.muted.small', [S(r.values.Shift) || 'Day Shift', S(r.values.OppStatus) || 'no status', (r.acts || []).length ? `${r.acts.length} activit${r.acts.length === 1 ? 'y' : 'ies'}` : '', (r.drills || []).length ? `${r.drills.length} drill${r.drills.length === 1 ? '' : 's'}` : '',
           r.state === 'sent' && r.sentAt ? `sent ${new Date(r.sentAt).toLocaleDateString('en-GB')}` : ''].filter(Boolean).join(' · '))),
       h('span.pill' + (r.state === 'ready' ? '.ok' : r.state === 'draft' ? '.warn' : ''), r.state === 'draft' ? 'Draft' : r.state === 'ready' ? 'Ready to sync' : 'Sent'),
       h('button.btn.small', { onclick: () => form(r.id) }, r.state === 'sent' ? 'View' : 'Open'),
@@ -204,7 +220,7 @@ dialog::backdrop { background: rgba(10,14,20,.45); }
   async function makeSync(list, again) {
     if (!list.length) return;
     const file = { app: APP, version: 1, device: S(settings.device) || 'Tablet', exportedAt: new Date().toISOString(),
-      reports: list.map(r => ({ id: r.id, savedAt: r.savedAt, values: r.values, drills: r.drills || [] })) };
+      reports: list.map(r => ({ id: r.id, savedAt: r.savedAt, values: r.values, drills: r.drills || [], acts: (r.acts || []).filter(a => a && (a.act || S(a.com))) })) };
     const name = `vessel-dpr-sync-${(S(settings.device) || 'tablet').replace(/[^a-z0-9]+/gi, '-').toLowerCase()}-${today()}-${new Date().toTimeString().slice(0, 5).replace(':', '')}.json`;
     const blob = new Blob([JSON.stringify(file, null, 1)], { type: 'application/json' });
     const f = new File([blob], name, { type: 'application/json' });
@@ -255,14 +271,15 @@ dialog::backdrop { background: rgba(10,14,20,.45); }
   // ---- the report form ----
   async function form(id) {
     const reps = await allReports();
-    const rec = id ? reps.find(r => r.id === id) : { id: 'tab-' + uid(), state: 'draft', values: { StartDate: today(), Shift: 'Day Shift' }, drills: [] };
+    const rec = id ? reps.find(r => r.id === id) : { id: 'tab-' + uid(), state: 'draft', values: { StartDate: today(), Shift: 'Day Shift' }, drills: [], acts: [] };
     if (!rec) return home();
     const V = rec.values, ro = rec.state === 'sent';
     const drills = new Map((rec.drills || []).map(([t, c]) => [t, c || '']));
+    const acts = (rec.acts || []).map(a => ({ ...a }));
     for (const [f] of HSE) if (V[f] == null) V[f] = '0';
     let saveT = 0;
     const touch = () => { if (ro) return; clearTimeout(saveT); saveT = setTimeout(save, 400); };
-    async function save() { clearTimeout(saveT); rec.values = V; rec.drills = [...drills]; rec.savedAt = new Date().toISOString(); await putReport(rec); }
+    async function save() { clearTimeout(saveT); rec.values = V; rec.drills = [...drills]; rec.acts = acts; rec.savedAt = new Date().toISOString(); await putReport(rec); }
 
     const inp = (col, attrs = {}) => h('input', { name: col, value: V[col] ?? '', disabled: ro, ...attrs, oninput: e => { V[col] = e.target.value; touch(); if (attrs.on) attrs.on(); }, on: null });
     const fld = (col, label, attrs = {}, req) => h('label.f', h('span', label, req ? h('span.req', ' *') : null), inp(col, attrs), attrs.hint !== undefined ? h('small', { 'data-hint': col }, attrs.hint) : null);
@@ -335,6 +352,27 @@ dialog::backdrop { background: rgba(10,14,20,.45); }
     const addOther = () => { const t = S(otherIn.value).replace(/\s+/g, ' '); if (!t) return; if (![...drillBox.querySelectorAll('label')].some(l => l.textContent.toLowerCase() === t.toLowerCase())) { drills.set(t, ''); drillBox.append(drillCard(t)); touch(); } otherIn.value = ''; };
     otherIn.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addOther(); } });
 
+    // activity log: one card per activity, the time filled in as now
+    const actBox = h('div.acts');
+    const nowHM = () => { const d = new Date(); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
+    const actCard = A => {
+      const f = (label, el, cls = '') => h('label.f' + cls, h('span', label), el);
+      const numIn = k => h('input', { type: 'number', min: 0, step: 'any', inputmode: 'decimal', value: A[k] ?? '', disabled: ro, oninput: e => { A[k] = e.target.value; touch(); } });
+      const pplLab = h('span', 'People out'), pplF = h('label.f.n', pplLab, numIn('people')), fuelF = f('Fuel (L)', numIn('fuel'), '.n'), waterF = f('Water', numIn('water'), '.n');
+      const kind = () => { const k = actKind(A.act); pplF.hidden = !(k === 'on' || k === 'off'); pplLab.textContent = k === 'off' ? 'People back' : 'People out'; fuelF.hidden = waterF.hidden = k !== 'fuel'; };
+      const what = h('select', { disabled: ro, onchange: e => { A.act = e.target.value; kind(); touch(); } }, h('option', { value: '' }, 'Choose…'),
+        ...activities().map(([c, l]) => { const o = h('option', { value: c }, l); if (A.act === c) o.selected = true; return o; }));
+      const card = h('div.act',
+        h('div.act-row', f('Time', h('input', { type: 'time', value: A.time || '', disabled: ro, oninput: e => { A.time = e.target.value; touch(); } }), '.t'), f('Activity', what, '.w'),
+          f('Location', h('input', { list: 'act-locs', value: A.loc || '', placeholder: 'PORT, OWF or turbine', autocomplete: 'off', disabled: ro, oninput: e => { A.loc = S(e.target.value); touch(); } })),
+          pplF, fuelF, waterF,
+          ro ? null : h('button.btn.ghost.x', { type: 'button', 'aria-label': 'Remove this activity', onclick: () => { acts.splice(acts.indexOf(A), 1); card.remove(); touch(); } }, '✕')),
+        f('Comment', h('input', { value: A.com || '', placeholder: 'What happened', disabled: ro, oninput: e => { A.com = e.target.value; touch(); } }), '.c'));
+      kind(); return card;
+    };
+    actBox.append(...acts.map(actCard));
+    const addAct = () => { const last = acts[acts.length - 1]; const A = { time: nowHM(), act: '', loc: last ? last.loc : '' }; acts.push(A); const c = actCard(A); actBox.append(c); touch(); const s = c.querySelector('select'); if (s) s.focus(); };
+
     const vs = vessels(reps), ps = projects(reps);
     const dayCrew = grid(fld('master', 'Master'), fld('crew1', 'Crew 1'), fld('crew2', 'Crew 2'), fld('crew3', 'Crew 3'));
     const nightCrew = grid(fld('masterNight', 'Master (night)'), fld('crew1Night', 'Crew 1 (night)'), fld('crew2Night', 'Crew 2 (night)'), fld('crew3Night', 'Crew 3 (night)'));
@@ -356,6 +394,9 @@ dialog::backdrop { background: rgba(10,14,20,.45); }
       sec('Crew and people on board', dayCrew, nightCrew,
         grid(fld('MasterStart', 'Master on', { type: 'time' }), fld('MasterEnd', 'Master off', { type: 'time' }), fld('CrewStart', 'Crew on', { type: 'time' }), fld('Crewend', 'Crew off', { type: 'time' })),
         grid(num('POB', 'People on board'), num('Total_Pax_On', 'Passengers on'), num('Total_Pax_Off', 'Passengers off'), num('TotalTransfers', 'Transfers'), num('Current_POB', 'POB now'))),
+      sec('Activity log', h('p.small.muted', 'Add a line each time the vessel does something: sails, transfers people, refuels, stands by… The time is filled in as now; change it if needed.'), actBox,
+        h('datalist', { id: 'act-locs' }, locations().map(l => h('option', { value: l }))),
+        ro ? null : h('div.row', { style: 'margin-top:10px' }, h('button.btn', { type: 'button', onclick: addAct }, '+ Add activity'))),
       sec('Fuel (litres)', grid(num('FuelStart', 'On board at start', fa), num('FuelIn', 'Transferred in', fa), num('FuelBunkered', 'Bunkered', fa), num('FuelUsed', 'Used in operations', fa), num('FuelEnd', 'On board at finish', fa)), fuelSay,
         h('h4', 'Fresh water'), grid(num('WaterStart', 'On board at start', fa), num('FWIn', 'Bunkered', fa), num('FWUsed', 'Used', fa), num('WaterEnd', 'On board at finish', fa)), waterSay,
         h('h4', 'Oils and coolant'), grid(num('LubIn', 'Lube oil in'), num('LubUsed', 'Lube oil used'), num('Coolant', 'Coolant'))),
@@ -372,7 +413,8 @@ dialog::backdrop { background: rgba(10,14,20,.45); }
       ro ? null : h('div.bar', h('button.btn', { onclick: async () => { await save(); toast('Draft saved'); home(); } }, 'Save draft'), h('span.grow'),
         rec.state === 'ready' ? h('span.small.muted', 'Ready to sync. Changes are saved as you type.') : null,
         h('button.btn.primary', { onclick: async () => {
-          const miss = [!S(V.Vessel) && 'the vessel', !S(V.StartDate) && 'the date', !S(V.OppStatus) && 'the status'].filter(Boolean);
+          const miss = [!S(V.Vessel) && 'the vessel', !S(V.StartDate) && 'the date', !S(V.OppStatus) && 'the status',
+            acts.some(a => (a.act || S(a.com)) && !a.time) && 'a time on each activity', acts.some(a => !a.act && S(a.com)) && 'what each activity is'].filter(Boolean);
           if (miss.length) { err.hidden = false; err.textContent = 'Still needed: ' + miss.join(', ') + '.'; window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
           rec.state = 'ready'; await save(); toast('Report finished: ready to sync'); home();
         } }, rec.state === 'ready' ? 'Done' : 'Finish report')));
